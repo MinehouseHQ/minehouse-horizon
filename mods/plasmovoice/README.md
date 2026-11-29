@@ -6,6 +6,9 @@ Java players who use the Plasmo Voice mod on the same server (MineHouse runs Pla
 
 - **Talking:** push to talk (Caps Lock) or voice activation, on the server's proximity activation at its
   default distance. Voices come from where players stand: quieter with distance, panned left or right.
+- **Groups:** on a server with [Plasmo Voice Groups](https://modrinth.com/plugin/pv-addon-groups)
+  (`/groups`), holding G talks on its `groups` activation: the group hears us wherever they are.
+  Group members are heard as direct sources, without distance.
 - **Menu (V):** status, microphone and voice chat on/off, mode, volumes and the players with voice chat.
 - **`/vc`:** `status`, `mute`/`unmute`, `off`/`on`, `mode ptt|voice`, `volume`, `gain`, `threshold`.
 
