@@ -29,25 +29,28 @@ use std::time::{Duration, Instant};
 
 pub const ID: &str = "plasmovoice";
 pub const NAME: &str = "Plasmo Voice";
-pub const VERSION: &str = "0.1.0";
+pub const VERSION: &str = "0.2.0";
 pub const DESCRIPTION: &str = "Talk with players who use the Plasmo Voice mod, on servers that have it (unofficial). \
-V opens the menu. Push to talk (Left Alt) or voice activation.";
+V opens the menu. Push to talk (Left Alt) or voice activation; G talks to your voice group.";
 
 pub const KEY_PTT: &str = "push_to_talk";
 pub const KEY_WHISPER: &str = "whisper";
+pub const KEY_GROUPS: &str = "groups_push_to_talk";
 pub const KEY_MUTE: &str = "mute";
 pub const KEY_DISABLE: &str = "disable";
 pub const DEFAULT_PTT: &str = "key.keyboard.left.alt";
 pub const DEFAULT_WHISPER: &str = "key.keyboard.unknown";
+pub const DEFAULT_GROUPS: &str = "key.keyboard.g";
 pub const DEFAULT_MUTE: &str = "key.keyboard.m";
 pub const DEFAULT_DISABLE: &str = "key.keyboard.unknown";
 pub const KEY_MENU: &str = "menu";
 pub const DEFAULT_MENU: &str = "key.keyboard.v";
 
 /// The mod's keys: their name, what they do, and their default.
-pub const HOTKEYS: [(&str, &str, &str); 4] = [
+pub const HOTKEYS: [(&str, &str, &str); 5] = [
     (KEY_MENU, "Plasmo Voice settings", DEFAULT_MENU),
     (KEY_PTT, "Proximity: push to talk", DEFAULT_PTT),
+    (KEY_GROUPS, "Groups: push to talk", DEFAULT_GROUPS),
     (KEY_MUTE, "Mute microphone", DEFAULT_MUTE),
     (KEY_DISABLE, "Disable voice chat", DEFAULT_DISABLE),
 ];
@@ -70,6 +73,8 @@ pub struct World<'a> {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Key {
     PushToTalk,
+    /// Push to talk on the server's `groups` activation (Plasmo Voice Groups).
+    Groups,
     Whisper,
     Mute,
     Disable,
@@ -401,16 +406,31 @@ fn talk_from(config: &pv::Config) -> Option<Talk> {
         .iter()
         .find(|a| a.id == proximity)
         .or_else(|| config.activations.iter().filter(|a| a.proximity).min_by_key(|a| a.weight))?;
+    Some(talk_on(config, a))
+}
+
+/// The activation Plasmo Voice Groups registers: its members hear us on it
+/// wherever they are. None when the server has no groups addon.
+pub const GROUPS_ACTIVATION: &str = "groups";
+
+fn group_talk_from(config: &pv::Config) -> Option<Talk> {
+    let groups = pv::activation_id(GROUPS_ACTIVATION);
+    config.activations.iter().find(|a| a.id == groups).map(|a| talk_on(config, a))
+}
+
+/// Talking on `a`: its codec (else the server's), at its default distance
+/// (0 for an activation without distances, as Plasmo sends).
+fn talk_on(config: &pv::Config, a: &pv::Activation) -> Talk {
     let codec = a.encoder.as_ref().or(config.encoder.as_ref());
-    Some(Talk {
+    Talk {
         activation: a.id,
         icon: a.icon.clone(),
-        distance: a.default_distance.clamp(1, i32::from(i16::MAX)) as i16,
+        distance: a.default_distance.clamp(if a.proximity { 1 } else { 0 }, i32::from(i16::MAX)) as i16,
         stereo: false,
         opus_application: opus_application(codec.and_then(|c| c.param("mode"))),
         bitrate: codec.and_then(|c| c.param("bitrate")).and_then(|b| b.parse().ok()).unwrap_or(-1000),
         mtu: usize::try_from(config.mtu).unwrap_or(1024).clamp(64, 2048),
-    })
+    }
 }
 
 impl Voice {
@@ -482,6 +502,7 @@ impl Voice {
         self.shared.outbox.lock().unwrap().clear();
         *self.shared.aes.lock().unwrap() = None;
         *self.shared.talk.lock().unwrap() = None;
+        *self.shared.group_talk.lock().unwrap() = None;
         *self.shared.status.lock().unwrap() = Status::Idle;
         *self.shared.mic_error.lock().unwrap() = None;
         self.mixer.lock().unwrap().clear();
@@ -525,6 +546,7 @@ impl Voice {
         };
         *self.shared.aes.lock().unwrap() = aes;
         *self.shared.talk.lock().unwrap() = talk_from(&config);
+        *self.shared.group_talk.lock().unwrap() = group_talk_from(&config);
         if let Some(s) = self.session.as_mut() {
             s.config = Some(config);
         }
@@ -564,6 +586,23 @@ impl Voice {
                 self.visualize = Some((radius, 0xFF00_0000 | color as u32, position, Instant::now() + Duration::from_secs(2)));
             }
             Tcp::SourceAudioEnd { source, .. } => net::end_source(source, &self.shared, &self.mixer),
+            Tcp::ActivationRegister(a) if a.id == pv::activation_id(GROUPS_ACTIVATION) => {
+                if let Some(s) = self.session.as_mut()
+                    && let Some(c) = s.config.as_mut()
+                {
+                    c.activations.retain(|x| x.id != a.id);
+                    c.activations.push(a);
+                    *self.shared.group_talk.lock().unwrap() = group_talk_from(c);
+                }
+            }
+            Tcp::ActivationUnregister(id) if id == pv::activation_id(GROUPS_ACTIVATION) => {
+                if let Some(s) = self.session.as_mut()
+                    && let Some(c) = s.config.as_mut()
+                {
+                    c.activations.retain(|x| x.id != id);
+                }
+                *self.shared.group_talk.lock().unwrap() = None;
+            }
             Tcp::ActivationRegister(a) if a.id == pv::activation_id("proximity") => {
                 if let Some(t) = self.shared.talk.lock().unwrap().as_mut() {
                     t.activation = a.id;
@@ -665,6 +704,7 @@ pub fn key(which: Key, down: bool) -> Option<String> {
     let mut v = voice();
     match which {
         Key::PushToTalk => v.shared.controls.lock().unwrap().ptt = down,
+        Key::Groups => v.shared.controls.lock().unwrap().group_ptt = down,
         Key::Whisper => v.shared.controls.lock().unwrap().whisper = down,
         Key::Mute if down => {
             v.settings.muted = !v.settings.muted;
@@ -1392,13 +1432,31 @@ mod tests {
             encoder: Some(codec),
             encryption: None,
             lines: Vec::new(),
-            activations: vec![proximity],
+            activations: vec![proximity.clone()],
             permissions: Vec::new(),
             icon_visibility: Vec::new(),
             icon_offset: [0.0; 3],
         };
         let t = talk_from(&config).unwrap();
         assert_eq!((t.distance, t.bitrate, t.opus_application), (16, 24_000, opus::APPLICATION_VOIP));
+        assert_eq!(group_talk_from(&config), None);
+
+        // Plasmo Voice Groups: a second activation, no distances, heavier.
+        let groups = pv::Activation {
+            id: pv::activation_id(GROUPS_ACTIVATION),
+            name: GROUPS_ACTIVATION.into(),
+            icon: "plasmovoice:textures/icons/microphone_group.png".into(),
+            distances: Vec::new(),
+            default_distance: 0,
+            proximity: false,
+            weight: 10,
+            ..proximity
+        };
+        let config = pv::Config { activations: vec![groups, config.activations[0].clone()], ..config };
+        assert_eq!(talk_from(&config).unwrap().activation, pv::activation_id("proximity"));
+        let g = group_talk_from(&config).unwrap();
+        assert_eq!((g.activation, g.distance), (pv::activation_id(GROUPS_ACTIVATION), 0));
+        assert!(g.icon.ends_with("microphone_group.png"));
         assert_eq!(split_host_port("play.minehouse.pro"), ("play.minehouse.pro".into(), 25565));
         assert_eq!(split_host_port("1.2.3.4:25566"), ("1.2.3.4".into(), 25566));
     }

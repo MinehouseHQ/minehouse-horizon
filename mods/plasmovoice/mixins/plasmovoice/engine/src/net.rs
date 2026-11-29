@@ -31,6 +31,8 @@ pub enum Mode {
 pub struct Controls {
     pub mode: Mode,
     pub ptt: bool,
+    /// Push to talk to the voice group held (the `groups` activation).
+    pub group_ptt: bool,
     /// Unused by Plasmo (it has no whisper); kept for the shared menu.
     pub whisper: bool,
     pub muted: bool,
@@ -50,6 +52,7 @@ impl Default for Controls {
         Self {
             mode: Mode::PushToTalk,
             ptt: false,
+            group_ptt: false,
             whisper: false,
             muted: false,
             disabled: false,
@@ -113,6 +116,8 @@ pub struct Shared {
     /// Set by the config packet: the voice key and how to talk.
     pub aes: Mutex<Option<Arc<Aes>>>,
     pub talk: Mutex<Option<Talk>>,
+    /// The `groups` activation, when the server has Plasmo Voice Groups.
+    pub group_talk: Mutex<Option<Talk>>,
     /// Sources the server told us about (`SourceInfoPacket`).
     pub sources: Mutex<HashMap<Uuid, Source>>,
     /// `plasmo:voice/v2` payloads for the game thread to send.
@@ -443,12 +448,27 @@ fn mic_loop(socket: &UdpSocket, secret: Uuid, shared: &Shared, mic: &MicQueue, s
         let db = if peak > 0.0 { (20.0 * peak.log10()).max(-127.0) } else { -127.0 };
         shared.mic_level.store(db.to_bits(), Ordering::Relaxed);
 
-        let talk_cfg = shared.talk.lock().unwrap().clone();
+        // Holding the groups key talks to the voice group instead of around us.
+        let group_cfg = if c.group_ptt { shared.group_talk.lock().unwrap().clone() } else { None };
+        let to_group = group_cfg.is_some();
+        let talk_cfg = group_cfg.or_else(|| shared.talk.lock().unwrap().clone());
         let aes = shared.aes.lock().unwrap().clone();
         let (Some(cfg), Some(aes)) = (talk_cfg, aes) else {
             shared.transmitting.store(false, Ordering::Relaxed);
             continue;
         };
+        // Switching activations mid-sentence: end the old one first, as Plasmo
+        // ends each activation's capture on its own.
+        if sending
+            && let Some((enc, was)) = encoder.as_mut()
+            && *was != cfg
+        {
+            shared.send_tcp(pv::player_audio_end(sequence, was.activation, was.distance));
+            sequence += 1;
+            enc.reset();
+            sending = false;
+            hold = 0;
+        }
         if encoder.as_ref().is_none_or(|(_, t)| *t != cfg) {
             match Encoder::with_bitrate(cfg.opus_application, cfg.mtu, cfg.bitrate) {
                 Ok(e) => encoder = Some((e, cfg.clone())),
@@ -462,12 +482,13 @@ fn mic_loop(socket: &UdpSocket, secret: Uuid, shared: &Shared, mic: &MicQueue, s
 
         let can = shared.udp_connected.load(Ordering::Relaxed) && !c.muted && !c.disabled;
         let mut talk = can
-            && match c.mode {
-                Mode::PushToTalk => c.ptt,
-                Mode::Voice => db > c.threshold_db,
-            };
+            && (to_group
+                || match c.mode {
+                    Mode::PushToTalk => c.ptt,
+                    Mode::Voice => db > c.threshold_db,
+                });
         if talk {
-            hold = if c.mode == Mode::PushToTalk { 5 } else { 25 };
+            hold = if to_group || c.mode == Mode::PushToTalk { 5 } else { 25 };
         } else if can && hold > 0 {
             hold -= 1;
             talk = true;

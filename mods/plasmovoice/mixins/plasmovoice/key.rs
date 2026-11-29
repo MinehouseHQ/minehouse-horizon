@@ -1,6 +1,6 @@
-// The menu key (V) opens the voice chat menu; push to talk and whisper while
-// held; mute and voice chat off/on on a press. A key goes down only while
-// playing, but letting go always counts.
+// The menu key (V) opens the voice chat menu; push to talk (around us, or to
+// the voice group on G) while held; mute and voice chat off/on on a press. A
+// key goes down only while playing, but letting go always counts.
 fn voicechat_key(game: &mut crate::game::Game<'_>, key: &str, pressed: bool) {
     use plasmovoice_engine as vc;
     if !game.native_on(vc::ID) {
@@ -16,6 +16,7 @@ fn voicechat_key(game: &mut crate::game::Game<'_>, key: &str, pressed: bool) {
     }
     let bound = [
         (vc::Key::PushToTalk, vc::KEY_PTT, vc::DEFAULT_PTT),
+        (vc::Key::Groups, vc::KEY_GROUPS, vc::DEFAULT_GROUPS),
         (vc::Key::Mute, vc::KEY_MUTE, vc::DEFAULT_MUTE),
         (vc::Key::Disable, vc::KEY_DISABLE, vc::DEFAULT_DISABLE),
     ];

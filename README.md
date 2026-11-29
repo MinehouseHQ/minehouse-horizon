@@ -7,7 +7,7 @@ the MineHouse launcher and never compile anything.
 | Mod | Folder | Talks to |
 |---|---|---|
 | Ping Wheel | `mods/pingwheel` | the server's Ping Wheel 1.12 (Fabric) |
-| Plasmo Voice | `mods/plasmovoice` | the server's Plasmo Voice 2.1.x |
+| Plasmo Voice | `mods/plasmovoice` | the server's Plasmo Voice 2.1.x and its Groups addon (`/groups`, talk to the group on G) |
 | AppleSkin | `mods/appleskin` | the server's AppleSkin 3.0 (saturation, exhaustion) |
 | Chat Heads | `mods/chatheads` | nothing: client only |
 | Fast Trading | `mods/fasttrading` | nothing: client only (the trading window) |
